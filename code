@@ -1,0 +1,48 @@
+#Requires -RunAsAdministrator
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$repos = @(
+    @{ n = 'Mas-VN';             u = 'https://raw.githubusercontent.com/anhduytan2000-netizen/Mas-VN/main/code' }
+    @{ n = 'caidat';             u = 'https://raw.githubusercontent.com/anhduytan2000-netizen/caidat/main/code' }
+    @{ n = 'Ninite-Alternative'; u = 'https://raw.githubusercontent.com/anhduytan2000-netizen/Ninite-Alternative/main/code' }
+    @{ n = 'clearwindow';        u = 'https://raw.githubusercontent.com/anhduytan2000-netizen/clearwindow/main/sachse' }
+)
+
+Write-Host "=== WIN SIEU TOC: CHAY TOAN BO ===" -f Cyan
+
+# 1. Chay 4 script tu GitHub
+foreach ($r in $repos) {
+    Write-Host "[*] Dang chay $($r.n)..." -f Yellow
+    try {
+        $c = irm $r.u -TimeoutSec 15 -ErrorAction Stop
+        if ($c -and $c -notmatch '^\s*<!DOCTYPE') { iex $c }
+        else { Write-Host "[!] Bo qua $($r.n): khong phai raw code" -f DarkYellow }
+    } catch {
+        Write-Host "[ERR] $($r.n): $($_.Exception.Message)" -f Red
+    }
+}
+
+# 2. Sua loi he thong toan dien (DISM -> SFC -> MRT)
+Write-Host "[*] DISM RestoreHealth..." -f Cyan
+DISM /Online /Cleanup-Image /RestoreHealth
+
+Write-Host "[*] SFC /scannow..." -f Cyan
+sfc /scannow
+
+$mrt = "$env:SystemRoot\System32\mrt.exe"
+if (Test-Path $mrt) {
+    Write-Host "[*] Quet MRT..." -f Cyan
+    Start-Process $mrt '/Q' -Wait
+}
+
+# 3. Don rac tam sieu toc
+Write-Host "[*] Don TEMP & Windows\Temp..." -f Cyan
+"$env:TEMP", "$env:SystemRoot\Temp" | ForEach-Object {
+    if (Test-Path $_) {
+        Get-ChildItem $_ -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Host "[OK] HOAN TAT!" -f Green
