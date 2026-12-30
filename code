@@ -1,48 +1,672 @@
-#Requires -RunAsAdministrator
-$ErrorActionPreference = 'SilentlyContinue'
-$ProgressPreference = 'SilentlyContinue'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+#Requires -Version 5.1
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 
-$repos = @(
-    @{ n = 'Mas-VN';             u = 'https://raw.githubusercontent.com/anhduytan2000-netizen/Mas-VN/main/code' }
-    @{ n = 'caidat';             u = 'https://raw.githubusercontent.com/anhduytan2000-netizen/caidat/main/code' }
-    @{ n = 'Ninite-Alternative'; u = 'https://raw.githubusercontent.com/anhduytan2000-netizen/Ninite-Alternative/main/code' }
-    @{ n = 'clearwindow';        u = 'https://raw.githubusercontent.com/anhduytan2000-netizen/clearwindow/main/sachse' }
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
+
+$ErrorActionPreference = 'Continue'
+$ProgressPreference    = 'SilentlyContinue'
+$RunId = Get-Random -Minimum 1000 -Maximum 9999
+
+# ============================================================
+# KIEM TRA & TU DONG NANG QUYEN ADMINISTRATOR
+# ============================================================
+function Test-IsAdmin {
+    $identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if (-not (Test-IsAdmin)) {
+    Write-Host "[!] Dang mo lai PowerShell bang quyen Administrator..." -ForegroundColor Yellow
+    if ($PSCommandPath) {
+        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" -Verb RunAs
+        return
+    }
+}
+
+function Wait-Key {
+    [void](Read-Host "`nNhan Enter de tiep tuc...")
+}
+
+function Confirm-Action {
+    param([string]$Message)
+    $ans = (Read-Host " $Message (Y/N)").Trim().ToUpper()
+    if ($ans -ne "Y") {
+        Write-Host "`n[DA HUY] Quay lai menu." -ForegroundColor Cyan
+        Wait-Key
+        return $false
+    }
+    return $true
+}
+
+function Ensure-RegPath {
+    param([string]$Path)
+    if (-not (Test-Path -Path $Path)) { New-Item -Path $Path -Force | Out-Null }
+}
+
+function XoaThuMuc {
+    param([string]$duongdan)
+    if (Test-Path $duongdan) {
+        Get-ChildItem -Path $duongdan -Force -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -Recurse -ErrorAction SilentlyContinue
+    }
+}
+
+# ============================================================
+# MODULE 1: MAS & QUAN LY BAN QUYEN (tu codemas.txt + lenhcheckbanquyen.txt)
+# ============================================================
+$MasWebUrl = "https://get." + "activated.win"
+
+function Get-MasScriptContent {
+    param([string]$Uri)
+    try {
+        $content = Invoke-RestMethod -Uri $Uri -ErrorAction Stop
+        if ($content -is [string] -and -not [string]::IsNullOrWhiteSpace($content)) { return $content }
+    } catch {
+        Write-Host " -> Ket noi truc tiep loi, dang thu DoH..." -ForegroundColor DarkYellow
+    }
+    $dohUrl = "https://1.1." + "1.1/dns-query"
+    $curlOut = & curl.exe -fsSL --doh-url $dohUrl $Uri 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($curlOut)) {
+        return ($curlOut | Out-String)
+    }
+    return $null
+}
+
+function Run-RamActivation {
+    param([string]$TargetName, [string]$MasArg = "")
+    Clear-Host
+    Write-Host "=== $TargetName ===" -ForegroundColor Yellow
+    if (-not (Confirm-Action "Xac nhan chay $TargetName tren RAM?")) { return }
+
+    $scriptCode = Get-MasScriptContent -Uri $MasWebUrl
+    if (-not [string]::IsNullOrWhiteSpace($scriptCode)) {
+        try {
+            $sb = [scriptblock]::Create($scriptCode)
+            if ([string]::IsNullOrWhiteSpace($MasArg)) { & $sb } else { & $sb $MasArg }
+            Write-Host "`n[THANH CONG] Da hoan tat $TargetName!" -ForegroundColor Green
+            if ($MasArg -eq "/HWID") {
+                Start-Process -FilePath "wscript.exe" -ArgumentList "//nologo `"$env:windir\system32\slmgr.vbs`" /xpr"
+            }
+        } catch {
+            Write-Host "`n[LOI] $($_.Exception.Message)" -ForegroundColor Red
+        }
+    } else {
+        Write-Host "`n[LOI] Khong tai duoc script MAS." -ForegroundColor Red
+    }
+    Wait-Key
+}
+
+function Check-LicenseDeepAudit {
+    Clear-Host
+    Write-Host "=== KIEM TRA NGUON GOC BAN QUYEN WINDOWS & OFFICE ===" -ForegroundColor Cyan
+    $p = Get-CimInstance SoftwareLicensingProduct -Filter "Name like 'Windows%' and PartialProductKey is not null" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $p) {
+        Write-Host "Khong tim thay thong tin ban quyen Windows." -ForegroundColor Red
+        Wait-Key; return
+    }
+
+    $cs      = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+    $mb      = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue
+    $bs      = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue
+    $kms     = $p.Description -match 'KMSCLIENT'
+    $domain  = [bool]$cs.PartOfDomain
+    $bios    = (Get-CimInstance SoftwareLicensingService -ErrorAction SilentlyContinue).OA3xOriginalProductKey
+    $dacbiet = $p.Name -match 'IoT|LTSC|Enterprise'
+
+    $kenh = switch -Regex ($p.Description) {
+        'OEM_DM|OEM_COA|OEM_SLP' { "OEM (giay phep di kem may)" }
+        'RETAIL'                 { "RETAIL (key mua le)" }
+        'VOLUME_KMSCLIENT'       { "VOLUME KMS (doanh nghiep/KMS)" }
+        'VOLUME_MAK'             { "VOLUME MAK (doanh nghiep)" }
+        default                  { "Khong xac dinh" }
+    }
+
+    Write-Host ""
+    Write-Host "San pham        : $($p.Name)"
+    Write-Host "Key dang dung   : *****-*****-*****-*****-$($p.PartialProductKey)"
+    Write-Host "Loai giay phep  : $kenh"
+    Write-Host "Hang may        : $($cs.Manufacturer) - $($cs.Model)"
+    Write-Host "Mainboard       : $($mb.Manufacturer) - $($mb.Product)"
+    Write-Host "BIOS            : $($bs.Manufacturer) $($bs.SMBIOSBIOSVersion)"
+
+    $bios5 = $null
+    if ($bios) {
+        $bios5 = $bios.Substring([Math]::Max(0, $bios.Length - 5))
+        Write-Host "Key mainboard   : *****-*****-*****-*****-$bios5"
+        if ($bios5 -eq $p.PartialProductKey) {
+            Write-Host "So sanh         : Key dang dung KHOP key mainboard" -ForegroundColor Green
+        } else {
+            Write-Host "So sanh         : Key dang dung KHAC key mainboard" -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "Key mainboard   : Khong co (nha san xuat khong nhung key)"
+    }
+
+    if ($p.LicenseStatus -eq 0) {
+        Write-Host "Ket qua         : CHUA KICH HOAT BAN QUYEN" -ForegroundColor Red
+    } elseif ($p.LicenseStatus -eq 1) {
+        if ($kms -and -not $domain) { Write-Host "Ket qua         : Nghi ngo dung KMS/crack (kich hoat KMS ngoai domain)" -ForegroundColor Magenta }
+        elseif ($kms -and $domain)  { Write-Host "Ket qua         : Kich hoat qua KMS cua to chuc" -ForegroundColor Cyan }
+        elseif ($bios -and $bios5 -eq $p.PartialProductKey) { Write-Host "Ket qua         : DA KICH HOAT CHINH HANG (key khop mainboard)" -ForegroundColor Green }
+        elseif ($bios -and $bios5 -ne $p.PartialProductKey) { Write-Host "Ket qua         : DA KICH HOAT nhung key KHAC mainboard" -ForegroundColor Yellow }
+        elseif ($dacbiet) { Write-Host "Ket qua         : DA KICH HOAT ban dac biet (IoT/LTSC/Enterprise)" -ForegroundColor Yellow }
+        else { Write-Host "Ket qua         : DA KICH HOAT (nhieu kha nang chinh hang)" -ForegroundColor Green }
+    } else {
+        Write-Host "Ket qua         : Ban quyen co van de (ma trang thai $($p.LicenseStatus))" -ForegroundColor Yellow
+    }
+
+    Write-Host "`n--- OFFICE (OSPP.VBS) ---" -ForegroundColor Cyan
+    $ospp = @(
+        "$env:ProgramFiles\Microsoft Office\Office16\OSPP.VBS",
+        "${env:ProgramFiles(x86)}\Microsoft Office\Office16\OSPP.VBS",
+        "$env:ProgramFiles\Microsoft Office\Office15\OSPP.VBS",
+        "${env:ProgramFiles(x86)}\Microsoft Office\Office15\OSPP.VBS"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+    if ($ospp) {
+        $kq = & cscript.exe //nologo $ospp /dstatus 2>$null
+        $kq | Where-Object { $_ -match "LICENSE NAME|LICENSE STATUS|Last 5 characters|REMAINING GRACE" } | ForEach-Object { Write-Host $_.Trim() }
+        if (($kq -match "KMS") -and -not $domain) { Write-Host "Ket qua Office  : Nghi ngo dung KMS/crack" -ForegroundColor Magenta }
+    } else {
+        Write-Host "Khong tim thay Office (hoac dung Microsoft 365)."
+    }
+    Wait-Key
+}
+
+function Show-MasMenu {
+    while ($true) {
+        Clear-Host
+        Write-Host "==================================================================" -ForegroundColor Green
+        Write-Host "          MODULE 1: MAS & QUAN LY BAN QUYEN (WINDOWS/OFFICE)      " -ForegroundColor Yellow
+        Write-Host "==================================================================" -ForegroundColor Green
+        Write-Host "  [1] Kich hoat Windows (HWID)" -ForegroundColor Green
+        Write-Host "  [2] Kich hoat Office (Ohook)" -ForegroundColor Green
+        Write-Host "  [3] Mo Menu goc MAS"
+        Write-Host "  [4] Kiem tra ban quyen Windows (slmgr /xpr)" -ForegroundColor Yellow
+        Write-Host "  [5] Quet & kiem tra ban quyen Office (WMI)" -ForegroundColor Yellow
+        Write-Host "  [6] Xoa key Windows" -ForegroundColor Red
+        Write-Host "  [7] Quet & xoa key Office (WMI)" -ForegroundColor Red
+        Write-Host "  [8] Kiem tra nguon goc key (OEM/KMS/BIOS & OSPP.VBS)" -ForegroundColor Cyan
+        Write-Host "  [0] Quay lai Menu chinh" -ForegroundColor Gray
+        $c = (Read-Host "`nChon (0-8)").Trim()
+        switch ($c) {
+            "1" { Run-RamActivation "Windows Vinh Vien" "/HWID" }
+            "2" { Run-RamActivation "Office Vinh Vien" "/Ohook" }
+            "3" { Run-RamActivation "Menu Goc MAS" "" }
+            "4" { Start-Process "wscript.exe" -ArgumentList "//nologo `"$env:windir\system32\slmgr.vbs`" /xpr"; Wait-Key }
+            "5" {
+                $lics = Get-CimInstance SoftwareLicensingProduct -ea 0 | Where-Object { $_.Name -like "*Office*" -and $_.PartialProductKey }
+                if ($lics) { $lics | ForEach-Object { Write-Host "$($_.Name) | Key: $($_.PartialProductKey) | Status: $($_.LicenseStatus)" -f Cyan } }
+                else { Write-Host "Khong tim thay key Office nao." -f Yellow }
+                Wait-Key
+            }
+            "6" {
+                if (Confirm-Action "Xoa key Windows khoi he thong & Registry?") {
+                    & cscript.exe //nologo "$env:windir\system32\slmgr.vbs" /upk
+                    & cscript.exe //nologo "$env:windir\system32\slmgr.vbs" /cpky
+                    Write-Host "[HOAN TAT]" -f Green; Wait-Key
+                }
+            }
+            "7" {
+                $lics = Get-CimInstance SoftwareLicensingProduct -ea 0 | Where-Object { $_.Name -like "*Office*" -and $_.PartialProductKey }
+                if (-not $lics) { Write-Host "Khong co key Office nao." -f Cyan; Wait-Key; break }
+                $lics | ForEach-Object { Write-Host " - $($_.Name) ($($_.PartialProductKey))" }
+                if (Confirm-Action "Xoa toan bo key Office tren?") {
+                    $lics | ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName UninstallProductKey | Out-Null }
+                    Write-Host "[HOAN TAT]" -f Green; Wait-Key
+                }
+            }
+            "8" { Check-LicenseDeepAudit }
+            "0" { return }
+        }
+    }
+}
+
+# ============================================================
+# MODULE 2: XOA TEN ICON DESKTOP (tu codekoten.txt)
+# ============================================================
+function Remove-DesktopIconNames {
+    Clear-Host
+    Write-Host "=== XOA TOAN BO TEN CHU BEN DUOI ICON DESKTOP ===" -ForegroundColor Cyan
+    if (-not (Confirm-Action "Doi ten toan bo icon Desktop + This PC sang ky tu trang tang hinh?")) { return }
+    $blank = [char]0x00A0; $name = $blank
+    $items = Get-ChildItem -Path @("$env:USERPROFILE\Desktop\*", "C:\Users\Public\Desktop\*") -File -ea 0 |
+        Where-Object { $_.Name -notmatch '^desktop\.ini$' -and $_.Name -notmatch '^\xA0+\.' }
+    foreach ($item in $items) {
+        Rename-Item -Path $item.FullName -NewName ($name + $item.Extension) -ea 0
+        $name += $blank
+    }
+    $thisPC = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"
+    Ensure-RegPath $thisPC
+    Set-ItemProperty -Path $thisPC -Name "(Default)" -Value ([string]$blank) -ea 0
+    Start-Process "ie4uinit.exe" -ArgumentList "-show" -NoNewWindow -Wait
+    Write-Host "[OK] Hoan tat! Bam F5 ngoai Desktop de xem." -ForegroundColor Green
+    Wait-Key
+}
+
+# ============================================================
+# MODULE 3: CA NHAN HOA WINDOWS (tu codecanhanhoakocanbanquyen.txt)
+# ============================================================
+function Show-PersonalizeMenu {
+    $PPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+    $EPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+    $DPath = "HKCU:\Software\Microsoft\Windows\DWM"
+
+    while ($true) {
+        Clear-Host
+        Write-Host "==================================================================" -ForegroundColor Cyan
+        Write-Host "         MODULE 3: CA NHAN HOA & TOI UU WINDOWS (17 MUC)          " -ForegroundColor Green
+        Write-Host "==================================================================" -ForegroundColor Cyan
+        Write-Host "  [1] Doi che do Sang / Toi (Apps & System Theme)"
+        Write-Host "  [2] Bat / Tat trong suot (Transparency)"
+        Write-Host "  [3] Doi mau nhan Accent Color (HEX)"
+        Write-Host "  [4] Bat / Tat mau nhan Title Bar"
+        Write-Host "  [5] Bat / Tat mau nhan Start & Taskbar"
+        Write-Host "  [6] Doi hinh nen Desktop tu file anh"
+        Write-Host "  [7] Can le Taskbar Trai / Giua (Win 11)"
+        Write-Host "  [8] An / Hien nut Task View & Search Box"
+        Write-Host "  [9] Hien Giay tren dong ho Taskbar"
+        Write-Host " [10] Chuot phai Win 11 ve kieu Co dien (Win 10)"
+        Write-Host " [11] Hien duoi file, file an & Compact View"
+        Write-Host " [12] Hien icon 'This PC' tren Desktop"
+        Write-Host " [13] Bat / Tat Snap Layouts"
+        Write-Host " [14] Tat Telemetry & DiagTrack"
+        Write-Host " [15] Bat goi nguon Ultimate Performance"
+        Write-Host " [16] Visual Effects -> Best Performance"
+        Write-Host " [17] Tat goi y Bing / Search Highlights"
+        Write-Host "  [P] Tao System Restore Point" -ForegroundColor Magenta
+        Write-Host "  [A] Chay bo khuyen dung (2,4,9,10,11,12,14,17 + Restart Explorer)" -ForegroundColor Magenta
+        Write-Host "  [R] Khoi dong lai Explorer" -ForegroundColor Yellow
+        Write-Host "  [0] Quay lai Menu chinh" -ForegroundColor Gray
+
+        $ch = (Read-Host "`nChon").Trim().ToUpper()
+        switch ($ch) {
+            '1' {
+                Ensure-RegPath $PPath
+                $n = if ((Get-ItemProperty $PPath -Name AppsUseLightTheme -ea 0).AppsUseLightTheme -eq 0) { 1 } else { 0 }
+                Set-ItemProperty $PPath -Name AppsUseLightTheme -Value $n -Type DWord
+                Set-ItemProperty $PPath -Name SystemUsesLightTheme -Value $n -Type DWord
+                Write-Host "-> Theme: $(if($n -eq 0){'Dark'}else{'Light'})" -f Green; Wait-Key
+            }
+            '2' {
+                Ensure-RegPath $PPath
+                $n = if ((Get-ItemProperty $PPath -Name EnableTransparency -ea 0).EnableTransparency -eq 0) { 1 } else { 0 }
+                Set-ItemProperty $PPath -Name EnableTransparency -Value $n -Type DWord
+                Write-Host "-> Transparency: $n" -f Green; Wait-Key
+            }
+            '3' {
+                $hex = (Read-Host "Nhap HEX (vd 0078D4)").Trim().TrimStart('#')
+                if ($hex -match '^[0-9a-fA-F]{6}$') {
+                    $r=[Convert]::ToInt32($hex.Substring(0,2),16); $g=[Convert]::ToInt32($hex.Substring(2,2),16); $b=[Convert]::ToInt32($hex.Substring(4,2),16)
+                    $abgr=[uint32]("0xFF{0:X2}{1:X2}{2:X2}" -f $b,$g,$r)
+                    $ap="HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"; Ensure-RegPath $ap; Ensure-RegPath $DPath
+                    Set-ItemProperty $ap -Name AccentColorMenu -Value ([int]$abgr) -Type DWord
+                    Set-ItemProperty $ap -Name StartColorMenu -Value ([int]$abgr) -Type DWord
+                    Set-ItemProperty $DPath -Name AccentColor -Value ([int]$abgr) -Type DWord
+                    Write-Host "-> Da dat mau #$($hex.ToUpper())" -f Green
+                } else { Write-Host "-> Sai dinh dang HEX!" -f Red }
+                Wait-Key
+            }
+            '4' {
+                Ensure-RegPath $DPath
+                $n = if ((Get-ItemProperty $DPath -Name ColorPrevalence -ea 0).ColorPrevalence -eq 1) { 0 } else { 1 }
+                Set-ItemProperty $DPath -Name ColorPrevalence -Value $n -Type DWord
+                Write-Host "-> Titlebar Accent: $n" -f Green; Wait-Key
+            }
+            '5' {
+                Ensure-RegPath $PPath
+                $n = if ((Get-ItemProperty $PPath -Name ColorPrevalence -ea 0).ColorPrevalence -eq 1) { 0 } else { 1 }
+                Set-ItemProperty $PPath -Name ColorPrevalence -Value $n -Type DWord
+                Write-Host "-> Taskbar Accent: $n" -f Green; Wait-Key
+            }
+            '6' {
+                $img = (Read-Host "Duong dan file anh").Trim('"')
+                if (Test-Path $img -PathType Leaf) {
+                    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WP { [DllImport("user32.dll",SetLastError=true)] public static extern bool SystemParametersInfo(int a,int b,string c,int d); }' -ea 0
+                    [WP]::SystemParametersInfo(0x0014, 0, $img, 3) | Out-Null
+                    Write-Host "-> Da doi hinh nen!" -f Green
+                } else { Write-Host "-> Khong tim thay file!" -f Red }
+                Wait-Key
+            }
+            '7' {
+                Ensure-RegPath $EPath
+                $n = if ((Get-ItemProperty $EPath -Name TaskbarAl -ea 0).TaskbarAl -eq 0) { 1 } else { 0 }
+                Set-ItemProperty $EPath -Name TaskbarAl -Value $n -Type DWord
+                Write-Host "-> TaskbarAl: $n" -f Green; Wait-Key
+            }
+            '8' {
+                Ensure-RegPath $EPath
+                $v = if ((Get-ItemProperty $EPath -Name ShowTaskViewButton -ea 0).ShowTaskViewButton -eq 0) { 1 } else { 0 }
+                Set-ItemProperty $EPath -Name ShowTaskViewButton -Value $v -Type DWord
+                $sp="HKCU:\Software\Microsoft\Windows\CurrentVersion\Search"; Ensure-RegPath $sp
+                $s = if ((Get-ItemProperty $sp -Name SearchboxTaskbarMode -ea 0).SearchboxTaskbarMode -eq 0) { 1 } else { 0 }
+                Set-ItemProperty $sp -Name SearchboxTaskbarMode -Value $s -Type DWord
+                Write-Host "-> Da doi trang thai Task View & Search Box" -f Green; Wait-Key
+            }
+            '9' {
+                Ensure-RegPath $EPath
+                $n = if ((Get-ItemProperty $EPath -Name ShowSecondsInSystemClock -ea 0).ShowSecondsInSystemClock -eq 1) { 0 } else { 1 }
+                Set-ItemProperty $EPath -Name ShowSecondsInSystemClock -Value $n -Type DWord
+                Write-Host "-> Hien giay: $n" -f Green; Wait-Key
+            }
+            '10' {
+                $cp = "HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"
+                if (-not (Test-Path "$cp\InprocServer32")) {
+                    Ensure-RegPath "$cp\InprocServer32"; Set-ItemProperty "$cp\InprocServer32" -Name "(Default)" -Value ""
+                    Write-Host "-> Da bat chuot phai co dien Win 10" -f Green
+                } else {
+                    Remove-Item $cp -Recurse -Force; Write-Host "-> Da ve mac dinh Win 11" -f Yellow
+                }
+                Wait-Key
+            }
+            '11' {
+                Ensure-RegPath $EPath
+                Set-ItemProperty $EPath -Name HideFileExt -Value 0 -Type DWord
+                Set-ItemProperty $EPath -Name Hidden -Value 1 -Type DWord
+                Set-ItemProperty $EPath -Name UseCompactMode -Value 1 -Type DWord
+                Write-Host "-> Da bat duoi file, file an, Compact View" -f Green; Wait-Key
+            }
+            '12' {
+                $ip = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"; Ensure-RegPath $ip
+                Set-ItemProperty $ip -Name "{20D04FE0-3AEA-1069-A2D8-08002B30309D}" -Value 0 -Type DWord
+                Write-Host "-> Da hien This PC" -f Green; Wait-Key
+            }
+            '13' {
+                Ensure-RegPath $EPath
+                $n = if ((Get-ItemProperty $EPath -Name EnableSnapAssistFlyout -ea 0).EnableSnapAssistFlyout -eq 0) { 1 } else { 0 }
+                Set-ItemProperty $EPath -Name EnableSnapAssistFlyout -Value $n -Type DWord
+                Write-Host "-> Snap Layouts: $n" -f Green; Wait-Key
+            }
+            '14' {
+                $dc="HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Ensure-RegPath $dc
+                Set-ItemProperty $dc -Name AllowTelemetry -Value 0 -Type DWord
+                Stop-Service DiagTrack -Force -ea 0; Set-Service DiagTrack -StartupType Disabled -ea 0
+                Write-Host "-> Da tat Telemetry & DiagTrack" -f Green; Wait-Key
+            }
+            '15' {
+                powercfg -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 | Out-Null
+                $l = powercfg /list | Select-String "Ultimate Performance" | Select-Object -First 1
+                if ($l -and $l.Line -match "([0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})") {
+                    powercfg /setactive $matches[1]; Write-Host "-> Da bat Ultimate Performance" -f Green
+                } else { Write-Host "-> Khong ho tro" -f Red }
+                Wait-Key
+            }
+            '16' {
+                $fx="HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"; Ensure-RegPath $fx
+                Set-ItemProperty $fx -Name VisualFXSetting -Value 2 -Type DWord
+                Write-Host "-> Da dat Best Performance" -f Green; Wait-Key
+            }
+            '17' {
+                $bp="HKCU:\Software\Policies\Microsoft\Explorer"; Ensure-RegPath $bp
+                Set-ItemProperty $bp -Name DisableSearchBoxSuggestions -Value 1 -Type DWord
+                Write-Host "-> Da tat goi y Bing" -f Green; Wait-Key
+            }
+            'P' {
+                Enable-ComputerRestore -Drive "$env:SystemDrive\" -ea 0
+                Checkpoint-Computer -Description "WinAllInOne-Toolkit" -RestorePointType "MODIFY_SETTINGS"
+                Write-Host "-> Da tao Restore Point" -f Green; Wait-Key
+            }
+            'A' {
+                Ensure-RegPath $PPath; Set-ItemProperty $PPath -Name EnableTransparency -Value 0 -Type DWord
+                Ensure-RegPath $DPath; Set-ItemProperty $DPath -Name ColorPrevalence -Value 1 -Type DWord
+                Ensure-RegPath $EPath
+                Set-ItemProperty $EPath -Name ShowSecondsInSystemClock -Value 1 -Type DWord
+                Set-ItemProperty $EPath -Name HideFileExt -Value 0 -Type DWord
+                Set-ItemProperty $EPath -Name Hidden -Value 1 -Type DWord
+                Set-ItemProperty $EPath -Name UseCompactMode -Value 1 -Type DWord
+                $ip = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"; Ensure-RegPath $ip
+                Set-ItemProperty $ip -Name "{20D04FE0-3AEA-1069-A2D8-08002B30309D}" -Value 0 -Type DWord
+                $dc="HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; Ensure-RegPath $dc
+                Set-ItemProperty $dc -Name AllowTelemetry -Value 0 -Type DWord
+                Stop-Service DiagTrack -Force -ea 0; Set-Service DiagTrack -StartupType Disabled -ea 0
+                $bp="HKCU:\Software\Policies\Microsoft\Explorer"; Ensure-RegPath $bp
+                Set-ItemProperty $bp -Name DisableSearchBoxSuggestions -Value 1 -Type DWord
+                Stop-Process -Name explorer -Force -ea 0; Start-Sleep 1; Start-Process explorer.exe
+                Write-Host "-> Da ap dung bo khuyen dung & khoi dong lai Explorer!" -f Green; Wait-Key
+            }
+            'R' {
+                Stop-Process -Name explorer -Force -ea 0; Start-Sleep 1
+                if (-not (Get-Process explorer -ea 0)) { Start-Process explorer.exe }
+                Write-Host "-> Da restart Explorer" -f Green; Wait-Key
+            }
+            '0' { return }
+        }
+    }
+}
+
+# ============================================================
+# MODULE 4: DON RAC WINDOWS 14 BUOC (tu codedonwindow.txt)
+# ============================================================
+function Invoke-CleanWindows14 {
+    Clear-Host
+    Write-Host "=== DON RAC WINDOWS (14 BUOC) ===" -ForegroundColor Green
+    $truoc = (Get-PSDrive C).Free
+
+    Write-Host "1. Xoa TEMP nguoi dung..." -f Cyan; XoaThuMuc $env:TEMP
+    Write-Host "2. Xoa Windows\Temp..." -f Cyan; XoaThuMuc "C:\Windows\Temp"
+    Write-Host "3. Bo qua Prefetch." -f DarkGray
+
+    $wo = "$env:SystemDrive\Windows.old"
+    if (Test-Path $wo) {
+        if (Confirm-Action "4. Xoa Windows.old? (Khong quay ve Win cu duoc)") {
+            takeown /F $wo /R /D Y | Out-Null
+            icacls $wo /grant administrators:F /T | Out-Null
+            Remove-Item $wo -Recurse -Force -ea 0
+        }
+    }
+
+    if (Confirm-Action "5. Don sach Thung rac?") { Clear-RecycleBin -Force -ea 0 }
+
+    Write-Host "6. Xoa cache trinh duyet (Chrome, Edge, CocCoc, Brave, Chromium)..." -f Cyan
+    $la = $env:LOCALAPPDATA
+    @(
+        "$la\Google\Chrome\User Data\Default\Cache", "$la\Google\Chrome\User Data\Default\Code Cache",
+        "$la\Microsoft\Edge\User Data\Default\Cache", "$la\Microsoft\Edge\User Data\Default\Code Cache",
+        "$la\CocCoc\Browser\User Data\Default\Cache", "$la\CocCoc\Browser\User Data\Default\Code Cache",
+        "$la\BraveSoftware\Brave-Browser\User Data\Default\Cache", "$la\BraveSoftware\Brave-Browser\User Data\Default\Code Cache",
+        "$la\Chromium\User Data\Default\Cache", "$la\Chromium\User Data\Default\Code Cache"
+    ) | ForEach-Object { XoaThuMuc $_ }
+
+    Write-Host "7. Bo qua tat Hibernate (giu Fast Startup)." -f DarkGray
+    Write-Host "8. Xoa cache Windows Update..." -f Cyan
+    Stop-Service wuauserv -Force -ea 0; XoaThuMuc "C:\Windows\SoftwareDistribution\Download"; Start-Service wuauserv -ea 0
+    Write-Host "9. Xoa WER & CrashDumps..." -f Cyan
+    XoaThuMuc "C:\ProgramData\Microsoft\Windows\WER\ReportQueue"
+    XoaThuMuc "C:\ProgramData\Microsoft\Windows\WER\ReportArchive"
+    XoaThuMuc "$la\CrashDumps"
+    Write-Host "10. Xoa cache Delivery Optimization..." -f Cyan
+    Stop-Service dosvc -Force -ea 0; XoaThuMuc "C:\Windows\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache"; Start-Service dosvc -ea 0
+    Write-Host "11. Xoa thumbcache & Store cache..." -f Cyan
+    Remove-Item "$la\Microsoft\Windows\Explorer\thumbcache_*.db" -Force -ea 0
+    XoaThuMuc "$la\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache"
+    Write-Host "12. Xoa Logs & Flush DNS..." -f Cyan
+    XoaThuMuc "C:\Windows\Logs"; ipconfig /flushdns | Out-Null
+    Write-Host "13. Chay Disk Cleanup..." -f Cyan
+    Start-Process cleanmgr -ArgumentList "/verylowdisk /d C" -Wait
+    Write-Host "14. Don kho WinSxS (DISM)..." -f Cyan
+    if (Confirm-Action "Chay /ResetBase (lau hon, khong go duoc update cu)?") {
+        Dism.exe /online /Cleanup-Image /StartComponentCleanup /ResetBase
+    } else {
+        Dism.exe /online /Cleanup-Image /StartComponentCleanup
+    }
+
+    $giai = [math]::Round(((Get-PSDrive C).Free - $truoc) / 1GB, 2)
+    Write-Host "`n[HOAN TAT] Da giai phong khoang $giai GB tren o C." -ForegroundColor Green
+    Wait-Key
+}
+
+# ============================================================
+# MODULE 5: SUA LOI TOAN DIEN (DISM -> SFC -> MRT -> VOLUME)
+# ============================================================
+function Invoke-WindowsRepairSuite {
+    Clear-Host
+    Write-Host "=== SUA LOI WINDOWS TOAN DIEN [RUN #$RunId] ===" -ForegroundColor Yellow
+    Write-Host "`n[1/4] Chay DISM RestoreHealth..." -f Cyan
+    DISM.exe /Online /Cleanup-Image /RestoreHealth
+    Write-Host "`n[2/4] Chay SFC /scannow..." -f Cyan
+    sfc.exe /scannow
+    Write-Host "`n[3/4] Chay MRT..." -f Cyan
+    $mrt = "$env:SystemRoot\System32\mrt.exe"
+    if (Test-Path $mrt) { Start-Process $mrt "/Q" -Wait } else { Write-Host "Khong tim thay mrt.exe" -f DarkYellow }
+    Write-Host "`n[4/4] Trang thai o dia..." -f Cyan
+    Get-Volume | Where-Object { $_.DriveLetter } | Format-Table DriveLetter, FileSystem, HealthStatus, SizeRemaining -AutoSize
+    Wait-Key
+}
+
+# ============================================================
+# MODULE 6: WINMASTER - 51 APPS & 20 OS/OFFICE/GAMES (tu codetaiappninite.txt)
+# ============================================================
+$AppCatalog = @(
+    @{Id=1;  Cat="Trinh duyet Web"; Name="Google Chrome";          WingetId="Google.Chrome";               Url="https://www.google.com/chrome/"}
+    @{Id=2;  Cat="Trinh duyet Web"; Name="Chromium";               WingetId="Hibbiki.Chromium";            Url="https://chromium.woolyss.com/"}
+    @{Id=3;  Cat="Trinh duyet Web"; Name="Zen Browser";            WingetId="Zen-Team.Zen-Browser";        Url="https://zen-browser.app/download/"}
+    @{Id=4;  Cat="Trinh duyet Web"; Name="Coc Coc";                WingetId="CocCoc.CocCoc";               Url="https://coccoc.com/download"}
+    @{Id=5;  Cat="Trinh duyet Web"; Name="Brave";                  WingetId="Brave.Brave";                 Url="https://brave.com/download/"}
+    @{Id=6;  Cat="Trinh duyet Web"; Name="Mozilla Firefox";        WingetId="Mozilla.Firefox";             Url="https://www.mozilla.org/firefox/new/"}
+    @{Id=7;  Cat="Trinh duyet Web"; Name="Vivaldi";                WingetId="Vivaldi.Vivaldi";             Url="https://vivaldi.com/download/"}
+    @{Id=8;  Cat="Trinh duyet Web"; Name="Supermium";              WingetId="win32ss.supermium";           Url="https://github.com/win32ss/supermium/releases"}
+    @{Id=9;  Cat="Bo go Tieng Viet"; Name="EVKey";                 WingetId="";                            Url="https://evkeyvn.com/"}
+    @{Id=10; Cat="Bo go Tieng Viet"; Name="UniKey";                WingetId="";                            Url="https://www.unikey.org/download.html"}
+    @{Id=11; Cat="Bo go Tieng Viet"; Name="OpenKey";               WingetId="tuyenvm.OpenKey";             Url="https://github.com/tuyenvm/OpenKey/releases"}
+    @{Id=12; Cat="Bo go Tieng Viet"; Name="GoTiengViet";           WingetId="";                            Url="https://www.trankynam.com/gotv/"}
+    @{Id=13; Cat="Bo go Tieng Viet"; Name="VietKey";               WingetId="";                            Url="https://sourceforge.net/projects/vietkey/"}
+    @{Id=14; Cat="Nhan tin & Mang XH"; Name="Zalo PC";             WingetId="VNG.Zalo";                    Url="https://zalo.me/pc"}
+    @{Id=15; Cat="Nhan tin & Mang XH"; Name="Messenger (FMess)";   WingetId="";                            Url="https://github.com/Alex-Rose/FMess/releases"}
+    @{Id=16; Cat="Nhan tin & Mang XH"; Name="Telegram Desktop";    WingetId="Telegram.TelegramDesktop";    Url="https://desktop.telegram.org/"}
+    @{Id=17; Cat="Nhan tin & Mang XH"; Name="Discord";             WingetId="Discord.Discord";             Url="https://discord.com/download"}
+    @{Id=18; Cat="Nhan tin & Mang XH"; Name="WhatsApp";            WingetId="9NKSQGP7F2NH";                Url="https://www.whatsapp.com/download"}
+    @{Id=19; Cat="Nhan tin & Mang XH"; Name="Zoom";                WingetId="Zoom.Zoom";                   Url="https://zoom.us/download"}
+    @{Id=20; Cat="Gia lap Android"; Name="BlueStacks 5";          WingetId="BlueStack.BlueStacks";        Url="https://www.bluestacks.com/"}
+    @{Id=21; Cat="Gia lap Android"; Name="LDPlayer 9";            WingetId="XuanZhi.LDPlayer";            Url="https://www.ldplayer.net/"}
+    @{Id=22; Cat="Gia lap Android"; Name="NoxPlayer";             WingetId="Bignox.NoxPlayer";            Url="https://www.bignox.com/"}
+    @{Id=23; Cat="Gia lap Android"; Name="MEmu Play";             WingetId="Microvirt.MEmu";              Url="https://www.memuplay.com/"}
+    @{Id=24; Cat="Trinh quan ly goi"; Name="Chocolatey";          WingetId="Chocolatey.Chocolatey";       Url="https://chocolatey.org/install"}
+    @{Id=25; Cat="Trinh quan ly goi"; Name="WinGet (App Installer)"; WingetId="Microsoft.AppInstaller";    Url="https://github.com/microsoft/winget-cli/releases"}
+    @{Id=26; Cat="Trinh quan ly goi"; Name="UniGetUI (WingetUI)"; WingetId="MartiCliment.UniGetUI";       Url="https://github.com/marticliment/UniGetUI/releases"}
+    @{Id=27; Cat="Nen & Giai nen"; Name="NanaZip";                WingetId="M2Team.NanaZip";              Url="https://github.com/M2Team/NanaZip/releases"}
+    @{Id=28; Cat="Nen & Giai nen"; Name="7-Zip";                  WingetId="7zip.7zip";                   Url="https://www.7-zip.org/download.html"}
+    @{Id=29; Cat="Nen & Giai nen"; Name="WinRAR";                 WingetId="RARLab.WinRAR";               Url="https://www.win-rar.com/download.html"}
+    @{Id=30; Cat="Tien ich & Don dep"; Name="Revo Uninstaller Free"; WingetId="RevoUninstaller.RevoUninstaller"; Url="https://www.revouninstaller.com/products/revo-uninstaller-free/"}
+    @{Id=31; Cat="Tien ich & Don dep"; Name="WizTree";            WingetId="AntibodySoftware.WizTree";    Url="https://diskanalyzer.com/download"}
+    @{Id=32; Cat="Tien ich & Don dep"; Name="Everything Search";  WingetId="voidtools.Everything";        Url="https://www.voidtools.com/downloads/"}
+    @{Id=33; Cat="Tien ich & Don dep"; Name="LocalSend";          WingetId="LocalSend.LocalSend";         Url="https://localsend.org/download"}
+    @{Id=34; Cat="Tien ich & Don dep"; Name="FDM";                WingetId="SoftDeluxe.FreeDownloadManager"; Url="https://www.freedownloadmanager.org/download.htm"}
+    @{Id=35; Cat="Tien ich & Don dep"; Name="Windhawk";           WingetId="RamenSoftware.Windhawk";      Url="https://windhawk.net/"}
+    @{Id=36; Cat="Tien ich & Don dep"; Name="Flow Launcher";      WingetId="Flow-Launcher.Flow-Launcher"; Url="https://www.flowlauncher.com/"}
+    @{Id=37; Cat="Tien ich & Don dep"; Name="CPU-Z";              WingetId="CPUID.CPU-Z";                 Url="https://www.cpuid.com/softwares/cpu-z.html"}
+    @{Id=38; Cat="Tien ich & Don dep"; Name="CrystalDiskInfo";    WingetId="CrystalDewWorld.CrystalDiskInfo"; Url="https://crystalmark.info/en/software/crystaldiskinfo/"}
+    @{Id=39; Cat="Van phong & Media"; Name="ONLYOFFICE Desktop";  WingetId="ONLYOFFICE.DesktopEditors";   Url="https://www.onlyoffice.com/download-desktop.aspx"}
+    @{Id=40; Cat="Van phong & Media"; Name="LibreOffice";         WingetId="TheDocumentFoundation.LibreOffice"; Url="https://www.libreoffice.org/download/download-libreoffice/"}
+    @{Id=41; Cat="Van phong & Media"; Name="VLC Media Player";    WingetId="VideoLAN.VLC";                Url="https://www.videolan.org/vlc/"}
+    @{Id=42; Cat="Van phong & Media"; Name="OBS Studio";          WingetId="OBSProject.OBSStudio";        Url="https://obsproject.com/download"}
+    @{Id=43; Cat="Van phong & Media"; Name="ShareX";              WingetId="ShareX.ShareX";               Url="https://getsharex.com/"}
+    @{Id=44; Cat="Van phong & Media"; Name="SumatraPDF";          WingetId="SumatraPDF.SumatraPDF";       Url="https://www.sumatrapdfreader.org/download-free-pdf-viewer"}
+    @{Id=45; Cat="Lap trinh & Gaming"; Name="Visual Studio Code"; WingetId="Microsoft.VisualStudioCode"; Url="https://code.visualstudio.com/download"}
+    @{Id=46; Cat="Lap trinh & Gaming"; Name="Git";                WingetId="Git.Git";                     Url="https://git-scm.com/downloads/win"}
+    @{Id=47; Cat="Lap trinh & Gaming"; Name="Notepad++";          WingetId="Notepad++.Notepad++";         Url="https://notepad-plus-plus.org/downloads/"}
+    @{Id=48; Cat="Lap trinh & Gaming"; Name="Windows Terminal";   WingetId="Microsoft.WindowsTerminal";   Url="https://github.com/microsoft/terminal/releases"}
+    @{Id=49; Cat="Lap trinh & Gaming"; Name="Playnite";           WingetId="Playnite.Playnite";           Url="https://playnite.link/"}
+    @{Id=50; Cat="Lap trinh & Gaming"; Name="Modrinth App";       WingetId="Modrinth.ModrinthApp";        Url="https://modrinth.com/app"}
+    @{Id=51; Cat="Thu vien he thong"; Name="VC++ AIO & .NET 8";   WingetId="Microsoft.VCRedist.2015+.x64"; Url="https://github.com/abbodi1406/vcredist/releases"}
 )
 
-Write-Host "=== WIN SIEU TOC: CHAY TOAN BO ===" -f Cyan
+$DownloadCatalog = @(
+    @{Id=101; Cat="Windows ISO"; Name="Windows 7"; Url="https://learn.microsoft.com/en-us/lifecycle/products/windows-7"; Note="Het ho tro"}
+    @{Id=102; Cat="Windows ISO"; Name="Windows 8 / 8.1"; Url="https://learn.microsoft.com/en-us/lifecycle/products/windows-81"; Note="Het ho tro"}
+    @{Id=103; Cat="Windows ISO"; Name="Windows 10"; Url="https://www.microsoft.com/software-download/windows10ISO"; Note="ISO Microsoft"}
+    @{Id=104; Cat="Windows ISO"; Name="Windows 11"; Url="https://www.microsoft.com/software-download/windows11"; Note="ISO Microsoft"}
+    @{Id=105; Cat="Linux ISO"; Name="Ubuntu"; Url="https://ubuntu.com/download/desktop"; Note="Official"}
+    @{Id=106; Cat="Linux ISO"; Name="Lubuntu"; Url="https://lubuntu.me/downloads/"; Note="Official"}
+    @{Id=107; Cat="Linux ISO"; Name="Kubuntu"; Url="https://kubuntu.org/getkubuntu/"; Note="Official"}
+    @{Id=108; Cat="Linux ISO"; Name="Xubuntu"; Url="https://xubuntu.org/download/"; Note="Official"}
+    @{Id=109; Cat="Linux ISO"; Name="Linux Mint"; Url="https://linuxmint.com/download.php"; Note="Official"}
+    @{Id=110; Cat="Linux ISO"; Name="Zorin OS"; Url="https://zorin.com/os/download/"; Note="Official"}
+    @{Id=111; Cat="Office"; Name="WPS Office"; Url="https://www.wps.com/office/"; Note="Free/Paid"}
+    @{Id=112; Cat="Office"; Name="Microsoft Office 2016"; Url="https://support.microsoft.com/vi-vn/office/lifecycle/officeinstall/download-and-install-or-reinstall-office-2021-office-2019-or-office-2016"; Note="Can license"}
+    @{Id=113; Cat="Office"; Name="Microsoft Office 2019"; Url="https://support.microsoft.com/vi-vn/office/lifecycle/officeinstall/download-and-install-or-reinstall-office-2021-office-2019-or-office-2016"; Note="Can license"}
+    @{Id=114; Cat="Office"; Name="Microsoft Office 2024"; Url="https://support.microsoft.com/en-us/office/lifecycle/officeinstall/download-install-or-reinstall-microsoft-365-or-office-2024-on-a-pc-or-mac"; Note="Can license"}
+    @{Id=115; Cat="Office"; Name="Microsoft 365"; Url="https://m365.cloud.microsoft/apps"; Note="Can tai khoan"}
+    @{Id=116; Cat="Game"; Name="Roblox"; Url="https://www.roblox.com/vi/download"; Note="Official"}
+    @{Id=117; Cat="Game"; Name="Roblox VNG"; Url="https://en.help.roblox.com/hc/vi/articles/27349697955220"; Note="VNG"}
+    @{Id=118; Cat="Game"; Name="Prism Launcher"; Url="https://prismlauncher.org/download/"; Note="Official"}
+    @{Id=119; Cat="Game"; Name="SKLauncher"; Url="https://skmedix.pl/"; Note="Official"}
+    @{Id=120; Cat="Game"; Name="Legacy Launcher"; Url="https://llaun.ch/en"; Note="Official"}
+)
 
-# 1. Chay 4 script tu GitHub
-foreach ($r in $repos) {
-    Write-Host "[*] Dang chay $($r.n)..." -f Yellow
-    try {
-        $c = irm $r.u -TimeoutSec 15 -ErrorAction Stop
-        if ($c -and $c -notmatch '^\s*<!DOCTYPE') { iex $c }
-        else { Write-Host "[!] Bo qua $($r.n): khong phai raw code" -f DarkYellow }
-    } catch {
-        Write-Host "[ERR] $($r.n): $($_.Exception.Message)" -f Red
+function Show-NiniteInstaller {
+    while ($true) {
+        Clear-Host
+        Write-Host "=== NINITE ALTERNATIVE (51 APPS) ===" -f Yellow
+        $cur = ""
+        foreach ($a in $AppCatalog) {
+            if ($a.Cat -ne $cur) { $cur = $a.Cat; Write-Host "`n--- [$cur] ---" -f Green }
+            Write-Host ("  [{0,2}] {1,-38} ({2})" -f $a.Id, $a.Name, $(if($a.WingetId){"WinGet"}else{"Web"}))
+        }
+        $in = (Read-Host "`nNhap cac ID (VD: 1,5,28,41) hoac 0 de quay lai").Trim()
+        if ($in -eq "0") { return }
+        $ids = $in -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -match "^\d+$" } | ForEach-Object { [int]$_ }
+        $hasW = [bool](Get-Command winget -ea 0)
+        foreach ($id in $ids) {
+            $t = $AppCatalog | Where-Object { $_.Id -eq $id } | Select-Object -First 1
+            if (-not $t) { continue }
+            Write-Host ">>> Xu ly: $($t.Name)..." -f Cyan
+            if ($hasW -and $t.WingetId) {
+                winget install --id $t.WingetId -e --silent --accept-package-agreements --accept-source-agreements
+                if ($LASTEXITCODE -ne 0) { Start-Process $t.Url }
+            } else { Start-Process $t.Url }
+        }
+        Wait-Key
     }
 }
 
-# 2. Sua loi he thong toan dien (DISM -> SFC -> MRT)
-Write-Host "[*] DISM RestoreHealth..." -f Cyan
-DISM /Online /Cleanup-Image /RestoreHealth
-
-Write-Host "[*] SFC /scannow..." -f Cyan
-sfc /scannow
-
-$mrt = "$env:SystemRoot\System32\mrt.exe"
-if (Test-Path $mrt) {
-    Write-Host "[*] Quet MRT..." -f Cyan
-    Start-Process $mrt '/Q' -Wait
-}
-
-# 3. Don rac tam sieu toc
-Write-Host "[*] Don TEMP & Windows\Temp..." -f Cyan
-"$env:TEMP", "$env:SystemRoot\Temp" | ForEach-Object {
-    if (Test-Path $_) {
-        Get-ChildItem $_ -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+function Show-DownloadCatalog {
+    while ($true) {
+        Clear-Host
+        Write-Host "=== OS / OFFICE / GAMES CENTER (20 MUC) ===" -f Yellow
+        foreach ($i in $DownloadCatalog) { Write-Host ("  [{0}] [{1,-11}] {2}" -f $i.Id, $i.Cat, $i.Name) }
+        $c = (Read-Host "`nNhap ID de mo trang tai (0 de quay lai)").Trim()
+        if ($c -eq "0") { return }
+        $s = $DownloadCatalog | Where-Object { "$($_.Id)" -eq $c } | Select-Object -First 1
+        if ($s) { Start-Process $s.Url } else { Write-Host "ID khong hop le!" -f Red }
+        Wait-Key
     }
 }
 
-Write-Host "[OK] HOAN TAT!" -f Green
+# ============================================================
+# MENU CHINH (ALL-IN-ONE HUB)
+# ============================================================
+$WinEdition = (Get-CimInstance Win32_OperatingSystem -ea 0).Caption
+$Host.UI.RawUI.WindowTitle = "WIN ALL-IN-ONE TOOLKIT [RUN #$RunId] - anhduytan2000-netizen"
+
+while ($true) {
+    Clear-Host
+    Write-Host "==================================================================" -ForegroundColor Magenta
+    Write-Host "      WIN ALL-IN-ONE TOOLKIT [RUN #$RunId] (anhduytan2000-netizen)    " -ForegroundColor Cyan
+    Write-Host "      OS: $WinEdition" -ForegroundColor DarkCyan
+    Write-Host "==================================================================" -ForegroundColor Magenta
+    Write-Host "  [1] MAS & Quan ly ban quyen (Windows/Office + Audit OEM/KMS/BIOS)" -ForegroundColor Green
+    Write-Host "  [2] Ninite Auto-Installer (51 Ung dung qua WinGet / Web)" -ForegroundColor Green
+    Write-Host "  [3] OS / Office / Games Center (20 Muc)" -ForegroundColor Green
+    Write-Host "  [4] Ca nhan hoa & Toi uu Windows (17 Muc + Restore Point)" -ForegroundColor Cyan
+    Write-Host "  [5] Don rac Windows toan dien (14 Buoc)" -ForegroundColor Yellow
+    Write-Host "  [6] Sua loi Windows toan dien (DISM + SFC + MRT + Volume)" -ForegroundColor Yellow
+    Write-Host "  [7] Xoa toan bo ten chu duoi icon Desktop (+ This PC)" -ForegroundColor DarkYellow
+    Write-Host "  [0] Thoat" -ForegroundColor Gray
+    Write-Host "==================================================================" -ForegroundColor Magenta
+
+    $opt = (Read-Host "Chon module (0-7)").Trim()
+    switch ($opt) {
+        "1" { Show-MasMenu }
+        "2" { Show-NiniteInstaller }
+        "3" { Show-DownloadCatalog }
+        "4" { Show-PersonalizeMenu }
+        "5" { Invoke-CleanWindows14 }
+        "6" { Invoke-WindowsRepairSuite }
+        "7" { Remove-DesktopIconNames }
+        "0" { return }
+        default { Write-Host "Lua chon khong hop le!" -f Red; Start-Sleep -Seconds 1 }
+    }
+}
