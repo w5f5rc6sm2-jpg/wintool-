@@ -9,6 +9,7 @@ try {
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
 $RunId = Get-Random -Minimum 1000 -Maximum 9999
+$ScriptUrl = "https://raw.githubusercontent.com/w5f5rc6sm2-jpg/wintool-/main/code"
 
 # ============================================================
 # KIEM TRA & TU DONG NANG QUYEN ADMINISTRATOR
@@ -23,6 +24,14 @@ if (-not (Test-IsAdmin)) {
     Write-Host "[!] Dang mo lai PowerShell bang quyen Administrator..." -ForegroundColor Yellow
     if ($PSCommandPath) {
         Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" -Verb RunAs
+        return
+    } else {
+        $argList = @(
+            "-NoProfile"
+            "-ExecutionPolicy", "Bypass"
+            "-Command", "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; `$r = Get-Random; irm '$ScriptUrl?v=`$r' | iex"
+        )
+        Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs
         return
     }
 }
@@ -55,7 +64,7 @@ function XoaThuMuc {
 }
 
 # ============================================================
-# MODULE 1: MAS & QUAN LY BAN QUYEN (tu codemas.txt + lenhcheckbanquyen.txt)
+# MODULE 1: MAS & QUAN LY BAN QUYEN
 # ============================================================
 $MasWebUrl = "https://get." + "activated.win"
 
@@ -226,7 +235,7 @@ function Show-MasMenu {
 }
 
 # ============================================================
-# MODULE 2: XOA TEN ICON DESKTOP (tu codekoten.txt)
+# MODULE 2: XOA TEN ICON DESKTOP
 # ============================================================
 function Remove-DesktopIconNames {
     Clear-Host
@@ -248,7 +257,7 @@ function Remove-DesktopIconNames {
 }
 
 # ============================================================
-# MODULE 3: CA NHAN HOA WINDOWS (tu codecanhanhoakocanbanquyen.txt)
+# MODULE 3: CA NHAN HOA WINDOWS (17 MUC)
 # ============================================================
 function Show-PersonalizeMenu {
     $PPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
@@ -438,7 +447,7 @@ function Show-PersonalizeMenu {
 }
 
 # ============================================================
-# MODULE 4: DON RAC WINDOWS 14 BUOC (tu codedonwindow.txt)
+# MODULE 4: DON RAC WINDOWS 14 BUOC
 # ============================================================
 function Invoke-CleanWindows14 {
     Clear-Host
@@ -517,7 +526,7 @@ function Invoke-WindowsRepairSuite {
 }
 
 # ============================================================
-# MODULE 6: WINMASTER - 51 APPS & 20 OS/OFFICE/GAMES (tu codetaiappninite.txt)
+# MODULE 6: WINMASTER - 51 APPS & 20 OS/OFFICE/GAMES
 # ============================================================
 $AppCatalog = @(
     @{Id=1;  Cat="Trinh duyet Web"; Name="Google Chrome";          WingetId="Google.Chrome";               Url="https://www.google.com/chrome/"}
@@ -639,12 +648,12 @@ function Show-DownloadCatalog {
 # MENU CHINH (ALL-IN-ONE HUB)
 # ============================================================
 $WinEdition = (Get-CimInstance Win32_OperatingSystem -ea 0).Caption
-$Host.UI.RawUI.WindowTitle = "WIN ALL-IN-ONE TOOLKIT [RUN #$RunId] - anhduytan2000-netizen"
+$Host.UI.RawUI.WindowTitle = "WIN ALL-IN-ONE TOOLKIT [RUN #$RunId] - w5f5rc6sm2-jpg"
 
 while ($true) {
     Clear-Host
     Write-Host "==================================================================" -ForegroundColor Magenta
-    Write-Host "      WIN ALL-IN-ONE TOOLKIT [RUN #$RunId] (anhduytan2000-netizen)    " -ForegroundColor Cyan
+    Write-Host "      WIN ALL-IN-ONE TOOLKIT [RUN #$RunId] (w5f5rc6sm2-jpg)         " -ForegroundColor Cyan
     Write-Host "      OS: $WinEdition" -ForegroundColor DarkCyan
     Write-Host "==================================================================" -ForegroundColor Magenta
     Write-Host "  [1] MAS & Quan ly ban quyen (Windows/Office + Audit OEM/KMS/BIOS)" -ForegroundColor Green
